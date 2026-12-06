@@ -12,7 +12,8 @@ import numpy
 
 ## initialization and parameters
 # initialize simulation
-ZRNG = SimRNG.InitializeRNSeed()
+SimClasses.Clock = 0
+ZRNG = SimRNG.InitializeRNSeed(1206)
 Calendar = SimClasses.EventCalendar()
 
 # rate parameters for arrival time (poisson)
@@ -40,7 +41,49 @@ numForklifts = 2
 numReps = 10
 
 # simulation statistics trackers
-LoadingBays = SimClasses.Resource()
-LoadingBaysQueue = SimClasses.FIFOQueue()
+DailyWaitingParkingLotAvg = SimClasses.DTStat() # daily mean number of trucks waiting in parking lot
+TimeParkingLotAvg = SimClasses.DTStat()         # mean time truck spends in parking ot
+TimeWaitForkliftAvg = SimClasses.DTStat()       # mean time a truck waits for forklift after entering loading bay
+LoadingBayBusyAvg = SimClasses.DTStat()         # utilization of bays
+ForkliftBusyAvg = SimClasses.DTStat()           # utilization of forklifts
+ParkingLot4pmAvg = SimClasses.DTStat()          # mean number of trucks still in parking lot at 4 pm
+
+LoadingBays = SimClasses.Resource()             
+LoadingBaysQueue = SimClasses.FIFOQueue()       # Trucks waiting in parking lot for loading bays
 Forklifts = SimClasses.Resource()
 ForkliftsQueue = SimClasses.FIFOQueue()
+
+DailyWaitingParkingLotAvg = []
+TimeParkingLotAvg = []
+TimeWaitForkliftAvg = []
+LoadingBayBusyAvg = []
+ForkliftBusyAvg = []         
+ParkingLot4pmAvg = []
+
+# simulation functions
+def NSPP(Stream):
+    '''
+    Generates next interarrival time from a nonstationary
+        Poisson arrival process using thinning method
+    Uses final hour's arrival rate for any possible arrivals
+        that would occur after closing time 
+
+    Input:
+        Stream: integer, corresponding to random number stream
+
+    Output: 
+        nspp: float, positive, time until next nonstationary
+            Poisson arrival 
+    '''
+
+    PossibleArrivalTime = SimClasses.Clock
+    Ratio = 0
+
+    while SimRNG.Uniform(0, 1, Stream) >= Ratio:
+        PossibleArrivalTime += SimRNG.Expon(1.0/MaxRate, Stream)
+        i = int(min(NPeriods,
+            math.ceil(PossibleArrivalTime/PeriodLength)))
+        Ratio = ARate[i-1]/MaxRate
+    
+    nspp = PossibleArrivalTime - SimClasses.Clock
+    return nspp
