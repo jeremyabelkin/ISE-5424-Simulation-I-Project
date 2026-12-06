@@ -9,6 +9,7 @@ import SimClasses
 import math
 import pandas
 import numpy
+from scipy import stats
 
 ## initialization and parameters
 # initialize simulation
@@ -32,35 +33,43 @@ ARate = [0.060555556, 0.107222222, 0.087777778, # ARate is arrival rate in truck
          0.045, 0.03, 0.049444444, 0.042777778,
          0.016666667, 0.006666667] 
 MaxRate = max(ARate)                            # MaxRate is used for thinning in NSPP
+USE_NSPP = False
 
 # specify resources
 numLoadingBays = 4
 numForklifts = 2
 
+# scenarios (number of bays, number of forklifts)
+scenarios = {
+   "current": (4,2),
+   "scenario_a": (4, 3),
+   "scenario_b": (5, 2),
+   "scenario_c": (5, 3)
+}
+
 # simulation replications
 numReps = 10
+RunLength = NPeriods * PeriodLength
+
+# random number streams
+ArrivalStream = 1
+PickupStream = 2
+LoadingStream = 3
+ThinningStream = 4
 
 # simulation statistics trackers
-DailyWaitingParkingLotAvg = SimClasses.DTStat() # daily mean number of trucks waiting in parking lot
-TimeParkingLotAvg = SimClasses.DTStat()         # mean time truck spends in parking ot
-TimeWaitForkliftAvg = SimClasses.DTStat()       # mean time a truck waits for forklift after entering loading bay
-LoadingBayBusyAvg = SimClasses.DTStat()         # utilization of bays
-ForkliftBusyAvg = SimClasses.DTStat()           # utilization of forklifts
-ParkingLot4pmAvg = SimClasses.DTStat()          # mean number of trucks still in parking lot at 4 pm
+TimeWaitParkingLot = SimClasses.DTStat()         # mean time truck spends in parking lot
+TimeWaitForklift = SimClasses.DTStat()       # mean time a truck waits for forklift after entering loading bay
 
 LoadingBays = SimClasses.Resource()             
 LoadingBaysQueue = SimClasses.FIFOQueue()       # Trucks waiting in parking lot for loading bays
 Forklifts = SimClasses.Resource()
 ForkliftsQueue = SimClasses.FIFOQueue()
 
-DailyWaitingParkingLotAvg = []
 TimeParkingLotAvg = []
 TimeWaitForkliftAvg = []
-LoadingBayBusyAvg = []
-ForkliftBusyAvg = []         
-ParkingLot4pmAvg = []
 
-# simulation functions
+# simulation random variates
 def NSPP(Stream):
     '''
     Generates next interarrival time from a nonstationary
@@ -87,3 +96,44 @@ def NSPP(Stream):
     
     nspp = PossibleArrivalTime - SimClasses.Clock
     return nspp
+
+def InterarrivalTime():
+  if USE_NSPP:
+    return NSPP(ArrivalStream)
+  else:
+    return SimRNG.Expon(1/arrival_rate, ArrivalStream)
+
+def PickupTime():
+    return 1
+
+def LoadTime():
+   return 1
+
+# simulation events
+def Arrival():
+    SimFunctions.Schedule(Calendar,"Arrival",InterarrivalTime())
+
+    Truck = SimClasses.Entity()
+    if LoadingBays.CurrentNumBusy < LoadingBays.NumberOfUnits:
+        LoadingBays.Seize(1)
+        EnterBay(Truck)
+    else:
+      LoadingBaysQueue.Add(Truck)
+
+def EnterBay(Truck):
+  TimeWaitParkingLot.Record(SimClasses.Clock - Truck.CreateTime)
+  Truck.BayTime = SimClasses.Clock
+  if Forklifts.CurrentNumBusy < Forklifts.NumberOfUnits:
+    Forklifts.Seize(1)
+    StartPickUp(Truck)
+  else:
+    ForkliftsQueue.Add(Truck)
+
+def StartPickUp(Truck):
+   return 1
+
+def EndOfPickup(Truck):
+   return 1
+
+def EndOfLoad(Truck):
+   return 1
