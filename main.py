@@ -34,7 +34,7 @@ ARate = [0.060555556, 0.107222222, 0.087777778, # ARate is arrival rate in truck
 MaxRate = max(ARate)                            # MaxRate is used for thinning in NSPP
 USE_NSPP = False
 
-# specify resources
+# specify resources - no longer used since each sceanario specifies its own counts
 numLoadingBays = 4
 numForklifts = 2
 
@@ -56,7 +56,6 @@ RunLength = NPeriods * PeriodLength
 ArrivalStream = 1
 PickupStream = 2
 LoadingStream = 3
-ThinningStream = 4
 
 # simulation statistics trackers
 TimeWaitParkingLot = SimClasses.DTStat()     # mean time truck spends in parking lot
@@ -99,10 +98,10 @@ def NSPP(Stream):
     return nspp
 
 def InterarrivalTime():
-  if USE_NSPP:
-    return NSPP(ArrivalStream)
-  else:
-    return SimRNG.Expon(1/arrival_rate, ArrivalStream)
+    if USE_NSPP:
+        return NSPP(ArrivalStream)
+    else:
+        return SimRNG.Expon(1/arrival_rate, ArrivalStream)
 
 def PickupTime():
     return SimRNG.Erlang(forklift_service_shape, 1/forklift_service_rate, PickupStream)
@@ -112,6 +111,11 @@ def LoadTime():
 
 # simulation events
 def Arrival():
+    '''
+    A truck arrival. Schedule the next arrival if it is
+        before 4 PM. If a bay is free, the truck seizes it,
+        otherwise it waits in the parking lot.
+    '''
     nextArrival = InterarrivalTime()
     if SimClasses.Clock + nextArrival <= RunLength:
         SimFunctions.Schedule(Calendar, "Arrival", nextArrival)
@@ -124,6 +128,11 @@ def Arrival():
         LoadingBaysQueue.Add(Truck)
 
 def EnterBay(Truck):
+    '''
+    Truck has abay already seized. Record its parking-lot
+        wait. If a forklift is free, pickup starts now,
+        otherwise the truck waits in the forklift queue.
+    '''
     TimeWaitParkingLot.Record(SimClasses.Clock - Truck.CreateTime)
     Truck.BayTime = SimClasses.Clock
     if Forklifts.CurrentNumBusy < Forklifts.NumberOfUnits:
@@ -133,10 +142,19 @@ def EnterBay(Truck):
         ForkliftsQueue.Add(Truck)
 
 def StartPickUp(Truck):
+    '''
+    Forklift starts gathering the order. Record how long
+        the truck waited in the bay for a forklift.
+    '''
     TimeWaitForklift.Record(SimClasses.Clock - Truck.BayTime)
     SimFunctions.SchedulePlus(Calendar, "EndOfPickup", PickupTime(), Truck)
 
 def EndOfPickup(Truck):
+    '''
+    Order is picked. The truck driver starts loading (truck keeps
+        its bay). The forklift is immediately free for the next
+        truck waiting in a bay, if any.
+    '''
     SimFunctions.SchedulePlus(Calendar, "EndOfLoad", LoadTime(), Truck)
 
     if ForkliftsQueue.NumQueue() > 0:
@@ -147,6 +165,10 @@ def EndOfPickup(Truck):
         Forklifts.Free(1)
 
 def EndOfLoad(Truck):
+    '''
+    Truck finishes loading and leaves. Its bay goes to the next
+        truck in the parking lot, if any; otherwise the bay is freed.
+    '''
     if LoadingBaysQueue.NumQueue() > 0:
         # bay stays seized and is handed to the next truck
         NextTruck = LoadingBaysQueue.Remove()
@@ -156,6 +178,10 @@ def EndOfLoad(Truck):
 
 # run single scenario experiment
 def RunScenario(nBays, nForklifts, nReps):
+    '''
+    Runs nReps replications of one configuration and returns a
+        DataFrame with one row of output statistics per replication.
+    '''
     SimRNG.ZRNG[:] = SimRNG.InitializeRNSeed()
 
     results = []
@@ -212,7 +238,7 @@ def Summarize(df):
 def RequiredReps(summary, n0):
     '''
     Replications needed for relative error <= RelErrorTarget on each
-        measure: n = ceil(n0 * (RelError / target)^2).
+        measure: n = ceil(n0 * (relError / target)^2).
     '''
     ratio = (summary["RelError"] / relErrorTarget) ** 2
     return numpy.ceil(n0 * ratio).fillna(n0).clip(lower=n0).astype(int)
