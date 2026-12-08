@@ -14,7 +14,6 @@ from scipy import stats
 ## initialization and parameters
 # initialize simulation
 SimClasses.Clock = 0
-ZRNG = SimRNG.InitializeRNSeed(1206)
 Calendar = SimClasses.EventCalendar()
 
 # rate parameters for arrival time (poisson)
@@ -42,13 +41,15 @@ numForklifts = 2
 # scenarios (number of bays, number of forklifts)
 scenarios = {
    "current": (4,2),
-   "scenario_a": (4, 3),
-   "scenario_b": (5, 2),
-   "scenario_c": (5, 3)
+   "scenario_a": (4, 3),    # adding a forklift
+   "scenario_b": (5, 2),    # adding a loading bay
+   "scenario_c": (5, 3)     # adding both
 }
 
 # simulation replications
 numReps = 10
+relErrorTarget = 0.05
+maxReps = 100000
 RunLength = NPeriods * PeriodLength
 
 # random number streams
@@ -58,11 +59,11 @@ LoadingStream = 3
 ThinningStream = 4
 
 # simulation statistics trackers
-TimeWaitParkingLot = SimClasses.DTStat()         # mean time truck spends in parking lot
+TimeWaitParkingLot = SimClasses.DTStat()     # mean time truck spends in parking lot
 TimeWaitForklift = SimClasses.DTStat()       # mean time a truck waits for forklift after entering loading bay
 
 LoadingBays = SimClasses.Resource()             
-LoadingBaysQueue = SimClasses.FIFOQueue()       # Trucks waiting in parking lot for loading bays
+LoadingBaysQueue = SimClasses.FIFOQueue()    # Trucks waiting in parking lot for loading bays
 Forklifts = SimClasses.Resource()
 ForkliftsQueue = SimClasses.FIFOQueue()
 
@@ -111,41 +112,141 @@ def LoadTime():
 
 # simulation events
 def Arrival():
-    SimFunctions.Schedule(Calendar,"Arrival",InterarrivalTime())
+    nextArrival = InterarrivalTime()
+    if SimClasses.Clock + nextArrival <= RunLength:
+        SimFunctions.Schedule(Calendar, "Arrival", nextArrival)
 
     Truck = SimClasses.Entity()
     if LoadingBays.CurrentNumBusy < LoadingBays.NumberOfUnits:
         LoadingBays.Seize(1)
         EnterBay(Truck)
     else:
-      LoadingBaysQueue.Add(Truck)
+        LoadingBaysQueue.Add(Truck)
 
 def EnterBay(Truck):
-  TimeWaitParkingLot.Record(SimClasses.Clock - Truck.CreateTime)
-  Truck.BayTime = SimClasses.Clock
-  if Forklifts.CurrentNumBusy < Forklifts.NumberOfUnits:
-    Forklifts.Seize(1)
-    StartPickUp(Truck)
-  else:
-    ForkliftsQueue.Add(Truck)
+    TimeWaitParkingLot.Record(SimClasses.Clock - Truck.CreateTime)
+    Truck.BayTime = SimClasses.Clock
+    if Forklifts.CurrentNumBusy < Forklifts.NumberOfUnits:
+        Forklifts.Seize(1)
+        StartPickUp(Truck)
+    else:
+        ForkliftsQueue.Add(Truck)
 
 def StartPickUp(Truck):
-   return 1
+    TimeWaitForklift.Record(SimClasses.Clock - Truck.BayTime)
+    SimFunctions.SchedulePlus(Calendar, "EndOfPickup", PickupTime(), Truck)
 
 def EndOfPickup(Truck):
-   return 1
+    SimFunctions.SchedulePlus(Calendar, "EndOfLoad", LoadTime(), Truck)
+
+    if ForkliftsQueue.NumQueue() > 0:
+        # forklift stays seized and moves to the next truck
+        NextTruck = ForkliftsQueue.Remove()
+        StartPickUp(NextTruck)
+    else:
+        Forklifts.Free(1)
 
 def EndOfLoad(Truck):
-   return 1
+    if LoadingBaysQueue.NumQueue() > 0:
+        # bay stays seized and is handed to the next truck
+        NextTruck = LoadingBaysQueue.Remove()
+        EnterBay(NextTruck)
+    else:
+        LoadingBays.Free(1)
+
+# run single scenario experiment
+def RunScenario(nBays, nForklifts, nReps):
+    SimRNG.ZRNG[:] = SimRNG.InitializeRNSeed()
+
+    results = []
+    for reps in range(nReps):
+        # initialize
+        SimFunctions.SimFunctionsInit(Calendar)
+        LoadingBays.SetUnits(nBays)
+        Forklifts.SetUnits(nForklifts)
+        SimFunctions.Schedule(Calendar, "Arrival", InterarrivalTime())
+        SimFunctions.Schedule(Calendar, "EndSimulation", RunLength)
+
+        # main simulation loop
+        while Calendar.N() > 0:
+            NextEvent = Calendar.Remove()
+            SimClasses.Clock = NextEvent.EventTime
+
+            if NextEvent.EventType == "Arrival":
+                Arrival()
+            elif NextEvent.EventType == "EndOfPickup":
+                EndOfPickup(NextEvent.WhichObject)
+            elif NextEvent.EventType == "EndOfLoad":
+                EndOfLoad(NextEvent.WhichObject)
+            elif NextEvent.EventType == "EndSimulation":
+                break   # stop at 4 PM
+
+        # At end of replication (4 PM), store stats
+        results.append({
+            "AvgNumInParkingLot": LoadingBaysQueue.Mean(),
+            "AvgTimeInParkingLot": TimeWaitParkingLot.Mean(),
+            "AvgWaitForForklift": TimeWaitForklift.Mean(),
+            "BayUtilization": LoadingBays.Mean() / nBays,
+            "ForkliftUtilization": Forklifts.Mean() / nForklifts,
+            "NumInParkingLotAt4PM": LoadingBaysQueue.NumQueue(),
+        })
+
+    return pandas.DataFrame(results)
+
+# simulation output analysis
+def Summarize(df):
+    '''
+    Mean, 95% CI half-width (t-based), CI bounds and relative error
+        for every column of a replication-output DataFrame.
+    '''
+    n = len(df)
+    mean = df.mean()
+    sd = df.std(ddof=1)
+    hw = stats.t.ppf(0.975, n - 1) * sd / numpy.sqrt(n)
+    relErr = hw / mean.replace(0, numpy.nan)
+    return pandas.DataFrame({"Mean": mean, "HalfWidth": hw,
+                             "CI_Lower": mean - hw, "CI_Upper": mean + hw,
+                             "RelError": relErr, "n": n})
+
+# determine number of replications needed for each measure
+def RequiredReps(summary, n0):
+    '''
+    Replications needed for relative error <= RelErrorTarget on each
+        measure: n = ceil(n0 * (RelError / target)^2).
+    '''
+    ratio = (summary["RelError"] / relErrorTarget) ** 2
+    return numpy.ceil(n0 * ratio).fillna(n0).clip(lower=n0).astype(int)
 
 # run simulation experiment
-for reps in range(numReps):
+if __name__ == "__main__":
+    allSummaries = []
+    for name, (nBays, nForklifts) in scenarios.items():
+        # Step 1: pilot run
+        pilot = RunScenario(nBays, nForklifts, numReps)
+        need = RequiredReps(Summarize(pilot), numReps)
+        nFinal = int(need.max())
 
-   # initialization
-   SimFunctions.SimFunctionsInit(Calendar)
-   SimFunctions.Schedule(Calendar, "Arrival", InterarrivalTime())
+        # Step 2: final run with enough replications; if the pilot
+        #   underestimated n, re-estimate and rerun until target is met
+        while True:
+            final = RunScenario(nBays, nForklifts, nFinal)
+            summary = Summarize(final)
+            newN = int(RequiredReps(summary, nFinal).max())
+            if newN <= nFinal or nFinal >= maxReps:
+                break
+            nFinal = min(newN, maxReps)
+        summary.insert(0, "Scenario", name)
+        allSummaries.append(summary)
 
-   # main simulation loop
-   while Calendar.N() > 0:
-    NextEvent = Calendar.Remove()
-    SimClasses.Clock = NextEvent.EventTime
+        final.to_csv(f"output_{name}{'_nspp' if USE_NSPP else ''}.csv")
+
+        print(f"\n=== {name}: {nBays} bays, {nForklifts} forklifts ===")
+        print("Pilot replications needed per measure:")
+        print(need.to_string())
+        print(f"Final run with n = {nFinal} replications:")
+        print(summary.drop(columns="Scenario").round(4).to_string())
+
+    # simulation output
+    out = pandas.concat(allSummaries)
+    out.index.name = "Measure"
+    out.to_csv(f"summary{'_nspp' if USE_NSPP else ''}.csv")
