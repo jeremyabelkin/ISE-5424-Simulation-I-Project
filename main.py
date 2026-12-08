@@ -104,10 +104,10 @@ def InterarrivalTime():
     return SimRNG.Expon(1/arrival_rate, ArrivalStream)
 
 def PickupTime():
-    return 1
+    return SimRNG.Erlang(forklift_service_shape, 1/forklift_service_rate, PickupStream)
 
 def LoadTime():
-   return 1
+    return SimRNG.Erlang(driver_load_service_shape, 1/driver_load_service_rate, LoadingStream)
 
 # simulation events
 def Arrival():
@@ -137,3 +137,15 @@ def EndOfPickup(Truck):
 
 def EndOfLoad(Truck):
    return 1
+
+# run simulation experiment
+for reps in range(numReps):
+
+   # initialization
+   SimFunctions.SimFunctionsInit(Calendar)
+   SimFunctions.Schedule(Calendar, "Arrival", InterarrivalTime())
+
+   # main simulation loop
+   while Calendar.N() > 0:
+    NextEvent = Calendar.Remove()
+    SimClasses.Clock = NextEvent.EventTime
